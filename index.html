@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP8266 Supabase Control Panel</title>
+    <!-- Menggunakan Tailwind CSS untuk styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Gaya tambahan untuk transisi yang lebih halus */
+        .transition-all {
+            transition: all 0.3s ease-in-out;
+        }
+        #history-table-container {
+            max-height: 300px; /* Batasi tinggi tabel agar bisa di-scroll */
+            overflow-y: auto;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 flex items-center justify-center min-h-screen font-sans">
+
+    <div class="w-full max-w-md bg-white rounded-xl shadow-lg p-8 space-y-8">
+        
+        <!-- Judul Panel -->
+        <div class="text-center">
+            <h1 class="text-3xl font-bold text-gray-800">Control Panel</h1>
+        </div>
+
+        <!-- Panel Kontrol LED -->
+        <div class="space-y-4">
+            <h2 class="text-xl font-semibold text-gray-700 border-b pb-2">Kontrol LED</h2>
+            <div class="flex items-center justify-between bg-gray-50 p-4 rounded-lg">
+                <div class="flex items-center space-x-3">
+                    <span id="led-status-indicator" class="w-4 h-4 rounded-full bg-gray-400 transition-all"></span>
+                    <span id="led-status-text" class="text-gray-600 font-medium">Status: Memuat...</span>
+                </div>
+                <button id="led-toggle-button" class="px-6 py-2 text-white font-semibold rounded-lg shadow-md focus:outline-none focus:ring-2 focus:ring-offset-2 transition-all" disabled>
+                    Memuat...
+                </button>
+            </div>
+        </div>
+
+        <!-- Panel Data Timbangan -->
+        <div class="space-y-4">
+            <h2 class="text-xl font-semibold text-gray-700 border-b pb-2">Data Timbangan (Load Cell)</h2>
+            <div class="bg-blue-50 p-6 rounded-lg text-center">
+                <p class="text-lg text-blue-800">Berat Saat Ini:</p>
+                <p id="weight-display" class="text-5xl font-bold text-blue-900 my-2">
+                    ---
+                </p>
+                <p class="text-2xl text-blue-900">gram</p>
+                <p id="last-updated" class="text-xs text-gray-500 mt-4">Belum ada data</p>
+            </div>
+
+            <!-- Tombol dan Tabel Riwayat -->
+            <div class="mt-4 text-center">
+                 <button id="toggle-history-button" class="w-full px-4 py-2 bg-gray-200 text-gray-800 font-semibold rounded-lg hover:bg-gray-300 focus:outline-none transition-all">
+                    Tampilkan Riwayat
+                </button>
+                <div id="history-table-container" class="hidden mt-4 text-left border rounded-lg">
+                    <table class="w-full text-sm">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="p-3 font-semibold">Berat (gram)</th>
+                                <th class="p-3 font-semibold">Waktu</th>
+                            </tr>
+                        </thead>
+                        <tbody id="history-table-body">
+                            <!-- Data riwayat akan dimasukkan di sini oleh JS -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+   <script>
+    // --- KONFIGURASI ---
+    const SUPABASE_URL = "https://lvsmxwbqnztkokzavlfi.supabase.co";
+    const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imx2c214d2Jxbnp0a29remF2bGZpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTk0MzYwNjEsImV4cCI6MjA3NTAxMjA2MX0.9RA9Y4szMhQQb_Q0Uho39NK653Zt0pmsccwUw4cJm_c";
+
+    const LED_TABLE = 'led_control';
+    const SENSOR_TABLE = 'sensor_data';
+
+    // --- ELEMEN DOM ---
+    const ledStatusIndicator = document.getElementById('led-status-indicator');
+    const ledStatusText = document.getElementById('led-status-text');
+    const ledToggleButton = document.getElementById('led-toggle-button');
+    const weightDisplay = document.getElementById('weight-display');
+    const lastUpdated = document.getElementById('last-updated');
+    const toggleHistoryButton = document.getElementById('toggle-history-button');
+    const historyTableContainer = document.getElementById('history-table-container');
+    const historyTableBody = document.getElementById('history-table-body');
+
+    // --- STATE APLIKASI ---
+    let currentLedState = false;
+
+    // --- FUNGSI-FUNGSI ---
+
+    function updateLedUI() {
+        if (currentLedState) {
+            ledStatusIndicator.classList.remove('bg-gray-400');
+            ledStatusIndicator.classList.add('bg-green-500');
+            ledStatusText.textContent = 'Status: ON';
+            ledToggleButton.textContent = 'Matikan LED';
+            ledToggleButton.classList.remove('bg-gray-500', 'bg-green-600');
+            ledToggleButton.classList.add('bg-red-600', 'hover:bg-red-700', 'focus:ring-red-500');
+        } else {
+            ledStatusIndicator.classList.remove('bg-green-500');
+            ledStatusIndicator.classList.add('bg-gray-400');
+            ledStatusText.textContent = 'Status: OFF';
+            ledToggleButton.textContent = 'Nyalakan LED';
+            ledToggleButton.classList.remove('bg-gray-500', 'bg-red-600');
+            ledToggleButton.classList.add('bg-green-600', 'hover:bg-green-700', 'focus:ring-green-500');
+        }
+        ledToggleButton.disabled = false;
+    }
+
+    async function fetchLedState() {
+        try {
+            const response = await fetch(`${SUPABASE_URL}/rest/v1/${LED_TABLE}?select=state`, {
+                headers: { 
+                    'apikey': SUPABASE_ANON_KEY,
+                    'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+                }
+            });
+            if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+            const data = await response.json();
+            if (data.length > 0) currentLedState = data[0].state;
+            else currentLedState = false;
+            updateLedUI();
+        } catch (error) {
+            console.error("Gagal mengambil status LED:", error);
+            ledStatusText.textContent = 'Status: Gagal memuat';
+        }
+    }
+
+    async function toggleLedState() {
+        ledToggleButton.disabled = true;
+        ledToggleButton.textContent = 'Mengubah...';
+        const newState = !currentLedState;
+        try {
+            const response = await fetch(`${SUPABASE_URL}/rest/v1/${LED_TABLE}?id=eq.1`, {
+                method: 'PATCH',
+                headers: { 
+                    'apikey': SUPABASE_ANON_KEY, 
+                    'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+                    'Content-Type': 'application/json', 
+                    'Prefer': 'return=representation' 
+                },
+                body: JSON.stringify({ state: newState })
+            });
+            if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+            const data = await response.json();
+            if (data.length > 0) currentLedState = data[0].state;
+            updateLedUI();
+        } catch (error) {
+            console.error("Gagal mengubah status LED:", error);
+            updateLedUI(); 
+        }
+    }
+    
+    async function fetchLatestWeight() {
+         try {
+            const response = await fetch(`${SUPABASE_URL}/rest/v1/${SENSOR_TABLE}?select=value,created_at&order=created_at.desc&limit=1`, {
+                headers: { 
+                    'apikey': SUPABASE_ANON_KEY,
+                    'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+                }
+            });
+            if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+            const data = await response.json();
+            if (data.length > 0) {
+                weightDisplay.textContent = data[0].value.toFixed(1);
+                lastUpdated.textContent = `Update terakhir: ${new Date(data[0].created_at).toLocaleTimeString('id-ID')}`;
+            } else {
+                weightDisplay.textContent = '0.0';
+                lastUpdated.textContent = 'Belum ada data';
+            }
+         } catch(error) {
+            console.error("Gagal mengambil data berat:", error);
+            weightDisplay.textContent = 'Error';
+         }
+    }
+
+    async function fetchWeightHistory() {
+        if (historyTableBody.innerHTML.trim() === '') {
+            historyTableBody.innerHTML = '<tr><td colspan="2" class="p-3 text-center text-gray-500">Memuat riwayat...</td></tr>';
+        }
+        try {
+            const response = await fetch(`${SUPABASE_URL}/rest/v1/${SENSOR_TABLE}?select=value,created_at&order=created_at.desc&limit=20`, {
+                headers: { 
+                    'apikey': SUPABASE_ANON_KEY,
+                    'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+                }
+            });
+            if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+            const data = await response.json();
+            
+            historyTableBody.innerHTML = '';
+            if (data.length > 0) {
+                data.forEach(record => {
+                    const row = document.createElement('tr');
+                    row.classList.add('border-t');
+                    const time = new Date(record.created_at).toLocaleTimeString('id-ID');
+                    row.innerHTML = `
+                        <td class="p-3">${record.value.toFixed(1)}</td>
+                        <td class="p-3 text-gray-600">${time}</td>
+                    `;
+                    historyTableBody.appendChild(row);
+                });
+            } else {
+                historyTableBody.innerHTML = '<tr><td colspan="2" class="p-3 text-center text-gray-500">Tidak ada data riwayat.</td></tr>';
+            }
+
+        } catch (error) {
+             console.error("Gagal mengambil riwayat berat:", error);
+             historyTableBody.innerHTML = '<tr><td colspan="2" class="p-3 text-center text-red-500">Gagal memuat data.</td></tr>';
+        }
+    }
+
+    // --- INISIALISASI ---
+    document.addEventListener('DOMContentLoaded', () => {
+        ledToggleButton.addEventListener('click', toggleLedState);
+        
+        toggleHistoryButton.addEventListener('click', () => {
+            const isHidden = historyTableContainer.classList.toggle('hidden');
+            if (!isHidden) {
+                toggleHistoryButton.textContent = 'Sembunyikan Riwayat';
+                fetchWeightHistory();
+            } else {
+                toggleHistoryButton.textContent = 'Tampilkan Riwayat';
+            }
+        });
+
+        fetchLedState();
+        fetchLatestWeight();
+
+        setInterval(fetchLedState, 3000);
+        setInterval(fetchLatestWeight, 2000);
+        
+        setInterval(() => {
+            if (!historyTableContainer.classList.contains('hidden')) {
+                fetchWeightHistory();
+            }
+        }, 3000);
+    });
+</script>
+</body>
+</html>
